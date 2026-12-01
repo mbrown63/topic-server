@@ -59,7 +59,7 @@ app.get("/api/studios", (req, res) => {
     res.send(studios);
 });
 
-app.post("/api/studios", (req, res) => { 
+app.post("/api/studios", upload.single("img"), (req, res) => { 
 // This allows React to send new studio information to your server. 
     const result = validateStudio(req.body);
 
@@ -74,12 +74,55 @@ app.post("/api/studios", (req, res) => {
         name: result.value.name,
         description: result.value.description,
         services: result.value.services,
-        main_image: "recording.jpg"
+        main_image: req.file ? req.file.filename : undefined
     };
 
     studios.push(studio);
 
     res.status(201).send(studio);
+});
+
+app.put("/api/studios/:id", upload.single("img"), (req, res) => {
+    // This allows React to send updated studio information to your server.
+    const studio = studios.find(studio => studio._id === parseInt(req.params.id));
+
+    if (!studio) {
+        res.status(404).send("Studio not found");
+        return;
+    }
+
+    const result = validateStudio(req.body);
+
+    if (result.error) {
+        console.log("Error in studio validation");
+        res.status(400).send(result.error.details[0].message);
+        return;
+    }
+
+    studio.name = result.value.name;
+    studio.description = result.value.description;
+    studio.services = result.value.services;
+
+    if (req.file) {
+        studio.main_image = req.file.filename;
+    }
+
+    res.status(200).send(studio);
+});
+
+app.delete("/api/studios/:id", (req, res) => {
+    // This allows React to delete a studio from the server.
+    const studio = studios.find((s) => s._id === parseInt(req.params.id));
+
+    if (!studio) {
+        res.status(404).send("Studio not found");
+        return;
+    }
+
+    const index = studios.indexOf(studio);
+    studios.splice(index, 1);
+
+    res.status(200).send(studio);
 });
 
 const validateStudio = (studio) => {
@@ -90,7 +133,14 @@ const validateStudio = (studio) => {
         services: Joi.array().items(Joi.string().trim().min(2).required()).min(1).required()
     });
 
-    return schema.validate(studio);
+    const formattedStudio = {
+        ...studio,
+        services: typeof studio.services === "string"
+        ? studio.services.split(/\r?\n/).map(service => service.trim()).filter(service => service !== "")
+        : studio.services
+    }
+
+    return schema.validate(formattedStudio);
 };
 
 app.listen(process.env.PORT || 3001, () => {
