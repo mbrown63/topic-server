@@ -1,27 +1,67 @@
+require("dotenv").config();
+
 const express = require("express");
 const cors = require("cors");
 const multer = require("multer");
 const Joi = require("joi");
+const mongoose = require("mongoose");
+const path = require("path");
+const crypto = require("crypto");
 const app = express();
 
 app.use(express.static("public"));
 app.use(express.json());
 app.use(cors());
 
+// Configure studio image uploads.
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
         cb(null, "./public/images/");
     },
     filename: (req, file, cb) => {
-        cb(null, file.originalname);
+        cb(null, crypto.randomUUID() + path.extname(file.originalname));
     },
 });
 
-const upload = multer({ storage: storage });
+const upload = multer({
+    storage: storage,
+    limits: {
+        fileSize: 5 * 1024 * 1024
+    },
+    fileFilter: (req, file, cb) => {
+        if (["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.mimetype)) {
+            cb(null, true);
+        } else {
+            cb(new Error("Please upload a valid image."));
+        }
+    }
+});
 
-let studios = [
+// Create the MongoDB studio schema.
+const studioSchema = new mongoose.Schema({
+    name: {
+        type: String,
+        required: true
+    },
+    description: {
+        type: String,
+        required: true
+    },
+    services: {
+        type: [String],
+        required: true
+    },
+    main_image: {
+        type: String
+    }
+});
+
+// Create the MongoDB model.
+const Studio = mongoose.model("Studio", studioSchema);
+
+// Keep the original studio information.
+const defaultStudios = [
     {
-        "_id": 1,
         "name": "Recording Studio",
         "description": "Professional recording sessions",
         "services": [
@@ -32,7 +72,6 @@ let studios = [
         "main_image": "recording.jpg"
     },
     {
-        "_id": 2,
         "name": "Photography Studio",
         "description": "Creative photography sessions",
         "services": [
@@ -43,7 +82,6 @@ let studios = [
         "main_image": "photography.jpg"
     },
     {
-        "_id": 3,
         "name": "Production Studio",
         "description": "Creative video production",
         "services": [
@@ -55,12 +93,18 @@ let studios = [
     }
 ];
 
-app.get("/api/studios", (req, res) => {
-    res.send(studios);
+// Retrieve all studios from MongoDB.
+app.get("/api/studios", async (req, res) => {
+    try {
+        const studios = await Studio.find();
+        res.send(studios);
+    } catch (error) {
+        res.status(500).send("Unable to retrieve studios.");
+    }
 });
 
-app.post("/api/studios", upload.single("img"), (req, res) => { 
-// This allows React to send new studio information to your server. 
+// Add a new studio to MongoDB.
+app.post("/api/studios", upload.single("img"), async (req, res) => {
     const result = validateStudio(req.body);
 
     if (result.error) {
@@ -69,25 +113,26 @@ app.post("/api/studios", upload.single("img"), (req, res) => {
         return;
     }
 
-    const studio = {
-        _id: Math.max(0, ...studios.map(studio => studio._id)) + 1,
-        name: result.value.name,
-        description: result.value.description,
-        services: result.value.services,
-        main_image: req.file ? req.file.filename : undefined
-    };
+    try {
+        const studio = new Studio({
+            name: result.value.name,
+            description: result.value.description,
+            services: result.value.services,
+            main_image: req.file ? req.file.filename : undefined
+        });
 
-    studios.push(studio);
+        const savedStudio = await studio.save();
 
-    res.status(201).send(studio);
+        res.status(201).send(savedStudio);
+    } catch (error) {
+        res.status(500).send("Unable to add studio.");
+    }
 });
 
-app.put("/api/studios/:id", upload.single("img"), (req, res) => {
-    // This allows React to send updated studio information to your server.
-    const studio = studios.find(studio => studio._id === parseInt(req.params.id));
-
-    if (!studio) {
-        res.status(404).send("Studio not found");
+// Update an existing studio in MongoDB.
+app.put("/api/studios/:id", upload.single("img"), async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+        res.status(400).send("Invalid studio ID.");
         return;
     }
 
@@ -99,34 +144,53 @@ app.put("/api/studios/:id", upload.single("img"), (req, res) => {
         return;
     }
 
-    studio.name = result.value.name;
-    studio.description = result.value.description;
-    studio.services = result.value.services;
+    try {
+        const studio = await Studio.findById(req.params.id);
 
-    if (req.file) {
-        studio.main_image = req.file.filename;
+        if (!studio) {
+            res.status(404).send("Studio not found");
+            return;
+        }
+
+        studio.name = result.value.name;
+        studio.description = result.value.description;
+        studio.services = result.value.services;
+
+        if (req.file) {
+            studio.main_image = req.file.filename;
+        }
+
+        const updatedStudio = await studio.save();
+
+        res.status(200).send(updatedStudio);
+    } catch (error) {
+        res.status(500).send("Unable to update studio.");
     }
-
-    res.status(200).send(studio);
 });
 
-app.delete("/api/studios/:id", (req, res) => {
-    // This allows React to delete a studio from the server.
-    const studio = studios.find((s) => s._id === parseInt(req.params.id));
-
-    if (!studio) {
-        res.status(404).send("Studio not found");
+// Delete a studio from MongoDB.
+app.delete("/api/studios/:id", async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+        res.status(400).send("Invalid studio ID.");
         return;
     }
 
-    const index = studios.indexOf(studio);
-    studios.splice(index, 1);
+    try {
+        const studio = await Studio.findByIdAndDelete(req.params.id);
 
-    res.status(200).send(studio);
+        if (!studio) {
+            res.status(404).send("Studio not found");
+            return;
+        }
+
+        res.status(200).send(studio);
+    } catch (error) {
+        res.status(500).send("Unable to delete studio.");
+    }
 });
 
+// Validate studio information using Joi.
 const validateStudio = (studio) => {
-// This checks the submitted information before adding it to the array.
     const schema = Joi.object({
         name: Joi.string().trim().min(3).max(100).required(),
         description: Joi.string().trim().min(10).max(200).required(),
@@ -143,6 +207,35 @@ const validateStudio = (studio) => {
     return schema.validate(formattedStudio);
 };
 
-app.listen(process.env.PORT || 3001, () => {
-    console.log("Server is up and running");
+// Handle image upload errors.
+app.use((error, req, res, next) => {
+    res.status(400).send(error.message);
 });
+
+// Connect to MongoDB and start the server.
+const startServer = async () => {
+    try {
+        await mongoose.connect(process.env.MONGODB_URI);
+
+        console.log("Connected to MongoDB");
+
+        // Add the original studios only when initializing the collection.
+        const collections = await mongoose.connection.db.listCollections({
+            name: Studio.collection.name
+        }).toArray();
+
+        if (collections.length === 0) {
+            await Studio.insertMany(defaultStudios);
+            console.log("Default studios added");
+        }
+
+        app.listen(process.env.PORT || 3001, () => {
+            console.log("Server is up and running");
+        });
+    } catch (error) {
+        console.log("MongoDB connection failed:", error.message);
+        process.exit(1);
+    }
+};
+
+startServer();
